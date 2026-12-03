@@ -75,3 +75,78 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## R7 历史报告号迁移切换窗口
+
+归档库迁移历史报告号时，存量归档逐步绑定当时实际使用的报告版本；旧客户端继续按报告号
+查原档案，新版确认后回滚旧接口仍能查到具体原件。该能力是一套独立的迁移切换子系统：
+
+- 后端领域逻辑：`backend/app/services/archive_migration.py`
+- 场景种子数据：`backend/app/scenario_r7.py`（由 `app/seed.py` 挂载到 `archive_cutover` 模块，
+  并向 `data_archive` / `survey_report` / `quality_check` 写入 R7 旧客户端镜像行）
+- 路由：`backend/app/routers/migration.py`（在 `app/routers/__init__.py` 中先于通用资源路由注册）
+- 前端窗口：`frontend/src/views/ArchiveMigrationView.vue`，侧边导航「R7迁移切换窗口」，
+  路由 `/migration-cutover`；API 封装 `frontend/src/api/archive-migration.ts`
+
+### 预置 R7 场景（全新启动即可见）
+
+| 对象 | 编号 | 初始状态 / 说明 |
+| --- | --- | --- |
+| 旧版版本 | `R7-V0-2008` | 已归档，图纸含 `R7-图-01/02/03` |
+| 旧版版本 | `R7-V1-2015` | 已归档，图纸 `R7-图-01~05、R7-图-08` |
+| 新版版本 | `R7-V2-2026` | 签审中（审定环节），图纸 `R7-图-01~07`，新增 `R7-图-06/07` |
+| 旧备份包（可确认来源） | `BK-R7-2015-01` | 已确认绑定 `R7-V1-2015`，回执 `HZ-R7-2015-007`，原借阅号 `JY-R7-2015-001` |
+| 旧备份包（待补证） | `BK-R7-2015-02` | 待核；旧回执 `OLD-RC-R7-2015-02` 记载原图号 `R7-图-08`；原借阅号 `JY-R7-2015-021` |
+| 旧备份包（验收包） | `BK-R7-2015-03` | 同号无法确证出处，始终待核；原借阅号 `JY-R7-2015-033` |
+
+关键规则：库管补交的原始图纸编号必须**恰好归属一个已记录归档版本且未被其他备份占用**
+才允许补确认（`R7-图-03` 同时归属 V0/V1 会被拒绝；`R7-图-08` 唯一归属 V1 可通过）；
+补确认后用原借阅号对照接出实际备份；其他同号待核材料（`BK-R7-2015-03`）保持待核，
+绝不默认指向当前 `R7-V2-2026`。
+
+### 接口一览
+
+新切换窗口接口（动作类接口业务失败仍返回 HTTP 200 + `{ok:false,code,message}`，
+资源不存在返回 404）：
+
+```text
+GET  /api/migration/window?report_no=R7                 同窗口聚合（旧备份+新版本+回执+事件+统计）
+GET  /api/migration/interface/status                    当前接口模式 legacy/cutover/new
+POST /api/migration/interface/switch   {mode|target}    切换模式（支持“恢复旧接口”等中文别名）
+POST /api/migration/rollback                            恢复旧接口（回滚）
+GET  /api/migration/versions[/{ref}]                    已记录归档版本
+GET  /api/migration/backups[?report_no=&verify_status=]
+GET  /api/migration/backups/{ref}                       ref 可为 id / 备份编号 / 原借阅号
+POST /api/migration/backups/{ref}/supplement            {drawing_no, operator} 补交图号并唯一校验补确认
+POST /api/migration/backups/{ref}/retrieve              {borrow_no, operator} 原借阅号对照接出
+POST /api/migration/backups/{ref}/actions               {action, ...} 中文动作分派
+GET  /api/migration/receipts[/{ref}]                    归档回执
+POST /api/migration/reports/R7/archive                  {operator} 新窗口确认归档明确版本（幂等出回执）
+```
+
+旧客户端兼容接口（只读查询不改变待核状态；与既有 `/api/data_archive` 镜像同一份事实）：
+
+```text
+GET /api/legacy/archive/by-report/R7                    旧客户端按报告号查全部原档案（含回滚后的新归档）
+GET /api/legacy/archive/backups/BK-R7-2015-03          旧接口查备份详情（重复刷新仍为待核）
+GET /api/legacy/archive/receipts/HZ-R7-2015-007        从归档回执读取实际关联的历史图纸
+GET /api/legacy/archive/borrow/JY-R7-2015-021           按原借阅号对照查询备份
+GET /api/data_archive?keyword=R7                        原有通用旧接口同样可查 R7 镜像行
+```
+
+每次写操作在单个 sqlite 事务内更新迁移聚合文档并同步 `data_archive` 镜像，因此切换/回滚
+恢复旧接口后，升级期间已成功答复的归档仍可按报告号或回执查到具体图纸与材料明细。
+
+### 场景验收脚本
+
+`scripts/verify_r7_scenario.py` 仅用 Python 标准库，按任务叙事顺序执行 60+ 项断言
+（先旧接口查验收包并刷新仍待核 → 读可确认回执历史图纸 → 唯一性拒绝分支 → 补交唯一图号
+补确认 → 原借阅号接出 → 新 R7 归档出回执 → 回滚后新旧旧接口核对原件）：
+
+```bash
+# 先启动后端（默认 127.0.0.1:8000）
+cd backend && ./run.sh
+# 另开终端
+BASE_URL=http://127.0.0.1:8000 python3 ../scripts/verify_r7_scenario.py
+```
+

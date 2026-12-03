@@ -653,3 +653,20 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
   '归档状态': '数据归档样例3',
   '备注说明': '数据归档样例3'}]
 }
+
+# ---------------------------------------------------------------------------
+# R7 历史报告号迁移场景：在通用示例数据之外追加可验收的迁移专项数据。
+# 场景权威定义见 app/scenario_r7.py（纯数据，无 store 依赖）。
+# ---------------------------------------------------------------------------
+from app.scenario_r7 import (  # noqa: E402
+    R7_CUTOVER_DOC,
+    R7_QC_ROW,
+    R7_REPORT_ROW,
+    r7_data_archive_mirrors,
+)
+
+SEED_ROWS["survey_report"].append(R7_REPORT_ROW)
+SEED_ROWS["quality_check"].append(R7_QC_ROW)
+SEED_ROWS["data_archive"].extend(r7_data_archive_mirrors())
+# 迁移切换窗口聚合文档：versions/backups/receipts/archives/events/window/interface
+SEED_ROWS["archive_cutover"] = [R7_CUTOVER_DOC]
